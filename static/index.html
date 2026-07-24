@@ -26,19 +26,21 @@
       const insert = (data) => {
         d = document;
 
+        window.fpData = data;
+
         let groups = [];
         let protos = [];
         let versions = [];
         data.tls.extensions.forEach((ext) => {
-          if (ext.name == "supported_groups (10)") {
+          if (ext.name == "supported_groups") {
             groups = ext.supported_groups;
           } else if (
-            ext.name == "application_layer_protocol_negotiation (16)"
+            ext.name == "application_layer_protocol_negotiation"
           ) {
             protos = ext.protocols;
-          } else if (ext.name == "supported_versions (43)") {
+          } else if (ext.name == "supported_versions") {
             ext.versions.forEach((elem) => {
-              if (!elem.startsWith("TLS_GREASE")) versions.push(elem);
+              if (!elem.name.startsWith("GREASE")) versions.push(elem.name);
             });
           }
         });
@@ -84,7 +86,7 @@
         // Cipher suites
         cipherTable = d.getElementById("cipher-suites");
         data.tls.ciphers.forEach((suite, i) => {
-          cipherTable.insertRow(i + 1).innerHTML = `<td>${suite}</td>`;
+          cipherTable.insertRow(i + 1).innerHTML = `<td>${suite.name}</td>`;
         });
 
         // tls extensions
@@ -98,7 +100,7 @@
         // tls curves
         curveTable = d.getElementById("tls-curves");
         groups.forEach((curve, i) => {
-          curveTable.insertRow(i + 1).innerHTML = `<td>${curve}</td>`;
+          curveTable.insertRow(i + 1).innerHTML = `<td>${curve.name}</td>`;
         });
       };
 
@@ -340,42 +342,6 @@
         <h2 class="font-bold">Buy me a coffee</h2>
         <p class="text-xl break-all" id="buymeacoffee">
           <a href="https://www.buymeacoffee.com/peeet"> @peeet </a>
-        </p>
-      </div>
-      <div
-        class="bg-blue-100 dark:bg-blue-900 dark:hover:bg-blue-800 rounded-md shadow p-3 m-3 hover:bg-blue-50 min-w-fit grow"
-      >
-        <h2 class="font-bold">Bitcoin (BTC)</h2>
-        <p class="text-xl break-all" id="btc">
-          bc1qc2av8uc7fdzr9696uqcqtdf2hl25rgmnvm9ys4
-        </p>
-      </div>
-      <div
-        class="bg-red-100 dark:bg-red-900 dark:hover:bg-red-800 rounded-md shadow p-3 m-3 hover:bg-red-50 min-w-fit grow"
-        data-clipboard-target="#sol"
-      >
-        <h2 class="font-bold">Solana (SOL)</h2>
-        <p class="text-xl break-all" id="sol">
-          DCCuNLirA9hXPHJGmCVhrkG6Kh4E2w8Bu6HHnXLbm78L
-        </p>
-      </div>
-      <div
-        class="bg-green-100 dark:bg-green-900 dark:hover:bg-green-800 rounded-md shadow p-3 m-3 hover:bg-green-50 min-w-fit grow"
-        data-clipboard-target="#eth"
-      >
-        <h2 class="font-bold">Ethereum (ETH)</h2>
-        <p class="text-xl break-all" id="eth">
-          0x3dEe894fd880816b1205dE915A00a42c85C44502
-        </p>
-      </div>
-
-      <div
-        class="copy bg-violet-100 dark:bg-violet-900 dark:hover:bg-violet-800 rounded-md shadow p-3 m-3 hover:bg-violet-50 min-w-fit grow"
-        data-clipboard-target="#xmr"
-      >
-        <h2 class="font-bold">Monero (XMR)</h2>
-        <p class="text-xl break-all" id="xmr">
-          45jQVd3NnUxPVqDxqdYzA9hbfUDfygLhTiSY1c9mjiYEKL2YcLk4G9E48mRpA2Nd3m4hLxqwy8Y6TBJaAjAiyFazK5SpV1g
         </p>
       </div>
     </div>

@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -37,6 +38,10 @@ type ClientHello struct {
 	SignatureAlgorithms       []int
 	PSKKeyExchangeMode        int
 	CertCompressionAlgorithms []int
+
+	// QUICTransportParameters holds the decoded quic_transport_parameters
+	// extension (only present on QUIC/HTTP3 ClientHellos)
+	QUICTransportParameters []types.QUICTransportParam
 }
 
 func hexToInt(hex string) int {
@@ -47,6 +52,17 @@ func hexToInt(hex string) int {
 func hexToString(in string) string {
 	value, _ := hex.DecodeString(in)
 	return string(value)
+}
+
+// hexToBase64 re-encodes a hex string as base64, for raw-byte fields ("data")
+// where base64 is ~25% more compact than hex and more familiar to most JSON
+// API consumers.
+func hexToBase64(in string) string {
+	value, err := hex.DecodeString(in)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(value)
 }
 
 func parsePacketType(ch string, c int) (string, int) {
@@ -204,18 +220,30 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 		t := ext.Type
 		l := ext.Length
 		d := ext.Data
+		id := hexToInt(t)
+		idHex := types.HexID(id)
+		isGrease := types.IsGrease("0x" + strings.ToUpper(t))
+		dataB64 := hexToBase64(d)
 
 		var tmp interface{}
 		switch t {
 		case "0000": // server_name
 			c := struct {
+				ID                   int    `json:"id"`
+				IDHex                string `json:"id_hex"`
+				IsGrease             bool   `json:"is_grease,omitempty"`
 				Name                 string `json:"name"`
+				Data                 string `json:"data"`
 				ServerNameListLength int    `json:"-"`
 				ServerNameType       string `json:"-"`
 				ServerNameLength     int    `json:"-"`
 				ServerName           string `json:"server_name"`
 			}{}
-			c.Name = "server_name (0)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "server_name"
+			c.Data = dataB64
 			if len(d) < 10 {
 				tmp = c
 				break
@@ -231,41 +259,81 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 
 			tmp = c
 		case "0005", "0011": // status_request, status_request_v2
+			// https://www.rfc-editor.org/rfc/rfc6066#section-8
+			// CertificateStatusType status_type (1 byte);
+			// ResponderID responder_id_list<0..2^16-1> (2-byte length prefix);
+			// Extensions request_extensions (2-byte length prefix).
 			type StatusRequest struct {
 				CertificateStatusType   string `json:"certificate_status_type"`
 				ResponderIDListLength   int    `json:"responder_id_list_length"`
 				RequestExtensionsLength int    `json:"request_extensions_length"`
 			}
 
-			var name = "status_request (5)"
+			var name = "status_request"
 			if t == "0011" {
-				name = "status_request_v2 (17)"
+				name = "status_request_v2"
 			}
 
-			if len(d) < 6 {
-				tmp = struct {
-					Name string `json:"name"`
-				}{Name: name}
+			base := struct {
+				ID       int    `json:"id"`
+				IDHex    string `json:"id_hex"`
+				IsGrease bool   `json:"is_grease,omitempty"`
+				Name     string `json:"name"`
+				Data     string `json:"data"`
+			}{ID: id, IDHex: idHex, IsGrease: isGrease, Name: name, Data: dataB64}
+
+			if len(d) < 10 {
+				tmp = base
+				break
+			}
+
+			statusType := hexToInt(d[0:2])
+			responderIDListLength := hexToInt(d[2:6])
+			pos := 6 + responderIDListLength*2
+			if pos+4 > len(d) {
+				tmp = base
+				break
+			}
+			requestExtensionsLength := hexToInt(d[pos : pos+4])
+			pos += 4
+			if pos+requestExtensionsLength*2 > len(d) {
+				tmp = base
 				break
 			}
 
 			tmp = struct {
+				ID            int           `json:"id"`
+				IDHex         string        `json:"id_hex"`
+				IsGrease      bool          `json:"is_grease,omitempty"`
 				Name          string        `json:"name"`
+				Data          string        `json:"data"`
 				StatusRequest StatusRequest `json:"status_request"`
 			}{
-				Name: name,
+				ID:       id,
+				IDHex:    idHex,
+				IsGrease: isGrease,
+				Name:     name,
+				Data:     dataB64,
 				StatusRequest: StatusRequest{
-					CertificateStatusType:   fmt.Sprintf("OSCP (%d)", hexToInt(d[0:2])),
-					ResponderIDListLength:   hexToInt(d[2:4]),
-					RequestExtensionsLength: hexToInt(d[4:6]),
+					CertificateStatusType:   fmt.Sprintf("OSCP (%d)", statusType),
+					ResponderIDListLength:   responderIDListLength,
+					RequestExtensionsLength: requestExtensionsLength,
 				},
 			}
 		case "000a": // supported_groups
 			c := struct {
-				Name            string   `json:"name"`
-				SupportedGroups []string `json:"supported_groups"`
+				ID              int             `json:"id"`
+				IDHex           string          `json:"id_hex"`
+				IsGrease        bool            `json:"is_grease,omitempty"`
+				Name            string          `json:"name"`
+				Data            string          `json:"data"`
+				SupportedGroups []types.NamedID `json:"supported_groups"`
 			}{}
-			c.Name = "supported_groups (10)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "supported_groups"
+			c.Data = dataB64
 			if len(d) < 4 {
 				tmp = c
 				break
@@ -274,22 +342,31 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			tmpC := 4
 			for tmpC <= length*2 && tmpC+4 <= len(d) {
 				val := d[tmpC : tmpC+4]
+				curveID := uint16(hexToInt(val))
 				if types.IsGrease("0x" + strings.ToUpper(val)) {
 					chp.SupportedCurves = append(chp.SupportedCurves, 6969)
-					c.SupportedGroups = append(c.SupportedGroups, "TLS_GREASE (0x"+val+")")
+					c.SupportedGroups = append(c.SupportedGroups, types.NamedID{ID: curveID, IDHex: types.HexID(curveID), Name: "GREASE", IsGrease: true})
 				} else {
-					chp.SupportedCurves = append(chp.SupportedCurves, uint16(hexToInt(val)))
-					c.SupportedGroups = append(c.SupportedGroups, types.GetCurveNameByID(uint16(hexToInt(val))))
+					chp.SupportedCurves = append(chp.SupportedCurves, curveID)
+					c.SupportedGroups = append(c.SupportedGroups, types.NamedID{ID: curveID, IDHex: types.HexID(curveID), Name: types.GetCurveNameByID(curveID)})
 				}
 				tmpC += 4
 			}
 			tmp = c
 		case "000b": // ec_point_formats
 			c := struct {
+				ID           int      `json:"id"`
+				IDHex        string   `json:"id_hex"`
+				IsGrease     bool     `json:"is_grease,omitempty"`
 				Name         string   `json:"name"`
+				Data         string   `json:"data"`
 				PointFormats []string `json:"elliptic_curves_point_formats"`
 			}{}
-			c.Name = "ec_point_formats (11)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "ec_point_formats"
+			c.Data = dataB64
 			// length := hexToInt(d[0:1])
 			i := 2
 			for {
@@ -306,15 +383,23 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			tmp = c
 		case "000d", "0035": // signature_algorithms, signature_algorithms_cert
 			c := struct {
-				Name       string   `json:"name"`
-				AlgsLength int      `json:"-"`
-				Algorithms []string `json:"signature_algorithms"`
+				ID         int             `json:"id"`
+				IDHex      string          `json:"id_hex"`
+				IsGrease   bool            `json:"is_grease,omitempty"`
+				Name       string          `json:"name"`
+				Data       string          `json:"data"`
+				AlgsLength int             `json:"-"`
+				Algorithms []types.NamedID `json:"signature_algorithms"`
 			}{
-				Name: "signature_algorithms (13)",
+				ID:       id,
+				IDHex:    idHex,
+				IsGrease: isGrease,
+				Name:     "signature_algorithms",
+				Data:     dataB64,
 			}
 
 			if t == "0035" {
-				c.Name = "signature_algorithms_cert (50)"
+				c.Name = "signature_algorithms_cert"
 			}
 
 			if len(d) < 4 {
@@ -325,19 +410,33 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 
 			tmpC := 4
 			for tmpC <= (c.AlgsLength*4) && tmpC+4 <= len(d) {
-				asInt := uint16(hexToInt(d[tmpC : tmpC+4]))
+				algHex := d[tmpC : tmpC+4]
+				asInt := uint16(hexToInt(algHex))
 				chp.SignatureAlgorithms = append(chp.SignatureAlgorithms, int(asInt))
-				c.Algorithms = append(c.Algorithms, types.GetSignatureNameByID(asInt))
+				algIsGrease := types.IsGrease("0x" + strings.ToUpper(algHex))
+				algName := types.GetSignatureNameByID(asInt)
+				if algIsGrease {
+					algName = "GREASE"
+				}
+				c.Algorithms = append(c.Algorithms, types.NamedID{ID: asInt, IDHex: types.HexID(asInt), Name: algName, IsGrease: algIsGrease})
 				tmpC += 4
 			}
 			tmp = c
 		case "0010": // application_layer_protocol_negotiation
 			c := struct {
+				ID                  int      `json:"id"`
+				IDHex               string   `json:"id_hex"`
+				IsGrease            bool     `json:"is_grease,omitempty"`
 				Name                string   `json:"name"`
+				Data                string   `json:"data"`
 				ALPNExtensionLength int      `json:"-"`
 				Protocols           []string `json:"protocols"`
 			}{
-				Name: "application_layer_protocol_negotiation (16)",
+				ID:       id,
+				IDHex:    idHex,
+				IsGrease: isGrease,
+				Name:     "application_layer_protocol_negotiation",
+				Data:     dataB64,
 			}
 			if len(d) < 4 {
 				tmp = c
@@ -360,28 +459,50 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			tmp = c
 		case "0012": // signed_certificate_timestamp
 			tmp = struct {
-				Name string `json:"name"`
+				ID       int    `json:"id"`
+				IDHex    string `json:"id_hex"`
+				IsGrease bool   `json:"is_grease,omitempty"`
+				Name     string `json:"name"`
+				Data     string `json:"data"`
 			}{
-				Name: "signed_certificate_timestamp (18)",
+				ID:       id,
+				IDHex:    idHex,
+				IsGrease: isGrease,
+				Name:     "signed_certificate_timestamp",
+				Data:     dataB64,
 			}
 		case "0015": // padding
 			tmp = struct {
+				ID                int    `json:"id"`
+				IDHex             string `json:"id_hex"`
+				IsGrease          bool   `json:"is_grease,omitempty"`
 				Name              string `json:"name"`
-				PaddingData       string `json:"-"`
+				Data              string `json:"data"`
 				PaddingDataLength int    `json:"padding_data_length"`
 			}{
-				Name:              "padding (21)",
-				PaddingData:       d,
+				ID:                id,
+				IDHex:             idHex,
+				IsGrease:          isGrease,
+				Name:              "padding",
+				Data:              dataB64,
 				PaddingDataLength: len(d),
 			}
 		case "0017": // extended_master_secret
 			c := struct {
+				ID                       int    `json:"id"`
+				IDHex                    string `json:"id_hex"`
+				IsGrease                 bool   `json:"is_grease,omitempty"`
 				Name                     string `json:"name"`
+				Data                     string `json:"data"`
 				MasterSecretData         string `json:"master_secret_data"`
 				ExtendedMasterSecretData string `json:"extended_master_secret_data"`
 				Length                   int    `json:"-"`
 			}{}
-			c.Name = "extended_master_secret (23)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "extended_master_secret"
+			c.Data = dataB64
 			if l < 4 {
 				tmp = c
 				break
@@ -396,34 +517,55 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			tmp = c
 		case "001b": // compress_certificate
 			c := struct {
-				Name       string   `json:"name"`
-				AlgsLength int      `json:"-"`
-				Algorithms []string `json:"algorithms"`
+				ID         int             `json:"id"`
+				IDHex      string          `json:"id_hex"`
+				IsGrease   bool            `json:"is_grease,omitempty"`
+				Name       string          `json:"name"`
+				Data       string          `json:"data"`
+				AlgsLength int             `json:"-"`
+				Algorithms []types.NamedID `json:"algorithms"`
 			}{}
-			c.Name = "compress_certificate (27)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "compress_certificate"
+			c.Data = dataB64
 			if len(d) < 2 {
 				tmp = c
 				break
 			}
 			c.AlgsLength = hexToInt(d[:2])
 			count := 2
-			mapping := map[string]string{
-				"0001": "zlib (1)",
-				"0002": "brotli (2)",
-				"0003": "zstd (3)",
+			mapping := map[uint16]string{
+				1: "zlib",
+				2: "brotli",
+				3: "zstd",
 			}
 			for len(c.Algorithms)*2 < c.AlgsLength && count+4 <= len(d) {
-				chp.CertCompressionAlgorithms = append(chp.CertCompressionAlgorithms, hexToInt(d[count:count+4]))
-				c.Algorithms = append(c.Algorithms, getOrReturnOG(d[count:count+4], mapping))
+				algID := uint16(hexToInt(d[count : count+4]))
+				chp.CertCompressionAlgorithms = append(chp.CertCompressionAlgorithms, int(algID))
+				algName, ok := mapping[algID]
+				if !ok {
+					algName = fmt.Sprintf("unknown_%d", algID)
+				}
+				c.Algorithms = append(c.Algorithms, types.NamedID{ID: algID, IDHex: types.HexID(algID), Name: algName})
 				count += 4
 			}
 			tmp = c
 		case "0022": // delegated_credentials
 			c := struct {
-				Name                    string   `json:"name"`
-				SignatureHashAlgorithms []string `json:"signature_hash_algorithms"`
+				ID                      int             `json:"id"`
+				IDHex                   string          `json:"id_hex"`
+				IsGrease                bool            `json:"is_grease,omitempty"`
+				Name                    string          `json:"name"`
+				Data                    string          `json:"data"`
+				SignatureHashAlgorithms []types.NamedID `json:"signature_hash_algorithms"`
 			}{}
-			c.Name = "delegated_credentials (34)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "delegated_credentials"
+			c.Data = dataB64
 			if len(d) < 4 {
 				tmp = c
 				break
@@ -431,71 +573,111 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			length := hexToInt(d[0:4]) * 2
 			tmpC := 4
 			for len(c.SignatureHashAlgorithms)*4 < length && tmpC+4 <= len(d) {
-				name := uint16(hexToInt(d[tmpC : tmpC+4]))
+				algHex := d[tmpC : tmpC+4]
+				algID := uint16(hexToInt(algHex))
 				tmpC += 4
-				c.SignatureHashAlgorithms = append(c.SignatureHashAlgorithms, types.GetSignatureNameByID(name))
+				algIsGrease := types.IsGrease("0x" + strings.ToUpper(algHex))
+				algName := types.GetSignatureNameByID(algID)
+				if algIsGrease {
+					algName = "GREASE"
+				}
+				c.SignatureHashAlgorithms = append(c.SignatureHashAlgorithms, types.NamedID{ID: algID, IDHex: types.HexID(algID), Name: algName, IsGrease: algIsGrease})
 			}
 			tmp = c
 
 		case "002b": // supported_versions
 			c := struct {
-				Name           string   `json:"name"`
-				VersionsLength int      `json:"-"`
-				Versions       []string `json:"versions"`
+				ID             int             `json:"id"`
+				IDHex          string          `json:"id_hex"`
+				IsGrease       bool            `json:"is_grease,omitempty"`
+				Name           string          `json:"name"`
+				Data           string          `json:"data"`
+				VersionsLength int             `json:"-"`
+				Versions       []types.NamedID `json:"versions"`
 			}{}
-			c.Name = "supported_versions (43)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "supported_versions"
+			c.Data = dataB64
 			if len(d) < 2 {
 				tmp = c
 				break
 			}
 			c.VersionsLength = hexToInt(d[:2])
 			count := 2
-			mapping := map[string]string{
-				"0304": "TLS 1.3",
-				"0303": "TLS 1.2",
-				"0302": "TLS 1.1",
-				"0301": "TLS 1.0",
+			versionNames := map[uint16]string{
+				0x0304: "TLS 1.3",
+				0x0303: "TLS 1.2",
+				0x0302: "TLS 1.1",
+				0x0301: "TLS 1.0",
 			}
 			for len(c.Versions)*2 < c.VersionsLength && count+4 <= len(d) {
-				val := getOrReturnOG(d[count:count+4], mapping)
-				if types.IsGrease("0x" + strings.ToUpper(val)) {
-					val = "TLS_GREASE (0x" + val + ")"
+				verHex := d[count : count+4]
+				verID := uint16(hexToInt(verHex))
+				if types.IsGrease("0x" + strings.ToUpper(verHex)) {
 					chp.SupportedTLSVersions = append(chp.SupportedTLSVersions, -1)
+					c.Versions = append(c.Versions, types.NamedID{ID: verID, IDHex: types.HexID(verID), Name: "GREASE", IsGrease: true})
 				} else {
-					chp.SupportedTLSVersions = append(chp.SupportedTLSVersions, hexToInt(d[count:count+4]))
+					chp.SupportedTLSVersions = append(chp.SupportedTLSVersions, int(verID))
+					verName, ok := versionNames[verID]
+					if !ok {
+						verName = fmt.Sprintf("0x%04x", verID)
+					}
+					c.Versions = append(c.Versions, types.NamedID{ID: verID, IDHex: types.HexID(verID), Name: verName})
 				}
-				c.Versions = append(c.Versions, val)
 				count += 4
 			}
 			tmp = c
 		case "002d": // psk_key_exchange_modes
 			// https://www.rfc-editor.org/rfc/rfc8446#section-4.2.9
-			mapping := map[int]string{
-				0: "PSK-only key establishment (psk) (0)",
-				1: "PSK with (EC)DHE key establishment (psk_dhe_ke) (1)",
+			mapping := map[uint16]string{
+				0: "psk",
+				1: "psk_dhe_ke",
 			}
 
 			c := struct {
-				Name                      string `json:"name"`
-				PSKKeyExchangeModesLength int    `json:"-"`
-				PSKKeyExchangeMode        string `json:"PSK_Key_Exchange_Mode"`
+				ID                        int           `json:"id"`
+				IDHex                     string        `json:"id_hex"`
+				IsGrease                  bool          `json:"is_grease,omitempty"`
+				Name                      string        `json:"name"`
+				Data                      string        `json:"data"`
+				PSKKeyExchangeModesLength int           `json:"-"`
+				PSKKeyExchangeMode        types.NamedID `json:"PSK_Key_Exchange_Mode"`
 			}{}
-			c.Name = "psk_key_exchange_modes (45)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "psk_key_exchange_modes"
+			c.Data = dataB64
 			if len(d) < 4 {
 				tmp = c
 				break
 			}
 
 			c.PSKKeyExchangeModesLength = hexToInt(d[0:2])
-			c.PSKKeyExchangeMode = mapping[hexToInt(d[2:4])]
-			chp.PSKKeyExchangeMode = hexToInt(d[2:4])
+			modeID := uint16(hexToInt(d[2:4]))
+			modeName, ok := mapping[modeID]
+			if !ok {
+				modeName = fmt.Sprintf("unknown_%d", modeID)
+			}
+			c.PSKKeyExchangeMode = types.NamedID{ID: modeID, IDHex: types.HexID(modeID), Name: modeName}
+			chp.PSKKeyExchangeMode = int(modeID)
 			tmp = c
 		case "0033": // key_share
 			c := struct {
-				Name       string              `json:"name"`
-				SharedKeys []map[string]string `json:"shared_keys"`
+				ID         int                   `json:"id"`
+				IDHex      string                `json:"id_hex"`
+				IsGrease   bool                  `json:"is_grease,omitempty"`
+				Name       string                `json:"name"`
+				Data       string                `json:"data"`
+				SharedKeys []types.KeyShareEntry `json:"shared_keys"`
 			}{}
-			c.Name = "key_share (51)"
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Name = "key_share"
+			c.Data = dataB64
 			tmp = c
 			if len(d) <= 4 {
 				break
@@ -507,32 +689,41 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 
 			tmpC := 4
 			for tmpC < length {
-				name := d[tmpC : tmpC+4]
+				groupHex := d[tmpC : tmpC+4]
+				groupID := uint16(hexToInt(groupHex))
 				tmpC += 4
 				keyLength := hexToInt(d[tmpC:tmpC+4]) * 2
 				tmpC += 4
 				data := d[tmpC : tmpC+keyLength]
 				tmpC += keyLength
 
-				if types.IsGrease("0x" + strings.ToUpper(name)) {
-					name = "TLS_GREASE (0x" + name + ")"
-				} else {
-					name = types.GetCurveNameByID(uint16(hexToInt(name)))
+				groupIsGrease := types.IsGrease("0x" + strings.ToUpper(groupHex))
+				groupName := types.GetCurveNameByID(groupID)
+				if groupIsGrease {
+					groupName = "GREASE"
 				}
-				c.SharedKeys = append(c.SharedKeys, map[string]string{name: data})
+				c.SharedKeys = append(c.SharedKeys, types.KeyShareEntry{ID: groupID, IDHex: types.HexID(groupID), Name: groupName, IsGrease: groupIsGrease, Data: hexToBase64(data)})
 			}
 			tmp = c
 		case "4469", "44cd": // application_settings
 			c := struct {
+				ID         int      `json:"id"`
+				IDHex      string   `json:"id_hex"`
+				IsGrease   bool     `json:"is_grease,omitempty"`
 				Name       string   `json:"name"`
+				Data       string   `json:"data"`
 				ALPSLength int      `json:"-"`
 				Protocols  []string `json:"protocols"`
 			}{}
+			c.ID = id
+			c.IDHex = idHex
+			c.IsGrease = isGrease
+			c.Data = dataB64
 
-			c.Name = "application_settings_old (17513)"
+			c.Name = "application_settings_old"
 			if t == "44cd" {
 				// https://chromestatus.com/feature/5149147365900288
-				c.Name = "application_settings (17613)"
+				c.Name = "application_settings"
 			}
 
 			tmp = c
@@ -551,21 +742,50 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 				tmpC += length
 			}
 			tmp = c
+		case "0039", "ffa5": // quic_transport_parameters, legacy boringssl codepoint
+			name := "quic_transport_parameters"
+			if t == "ffa5" {
+				name = "extensionQUICTransportParamsLegacy (boringssl)"
+			}
+			c := struct {
+				ID         int                        `json:"id"`
+				IDHex      string                     `json:"id_hex"`
+				IsGrease   bool                       `json:"is_grease,omitempty"`
+				Name       string                     `json:"name"`
+				Data       string                     `json:"data"`
+				Parameters []types.QUICTransportParam `json:"quic_transport_parameters"`
+			}{ID: id, IDHex: idHex, IsGrease: isGrease, Name: name, Data: dataB64}
+			c.Parameters = ParseQUICTransportParameters(d)
+			chp.QUICTransportParameters = c.Parameters
+			tmp = c
 		default:
-			if types.IsGrease("0x" + strings.ToUpper(ext.Type)) {
+			if isGrease {
 				tmp = struct {
-					Name string `json:"name"`
+					ID       int    `json:"id"`
+					IDHex    string `json:"id_hex"`
+					IsGrease bool   `json:"is_grease,omitempty"`
+					Name     string `json:"name"`
+					Data     string `json:"data"`
 				}{
-					Name: "TLS_GREASE (0x" + t + ")",
+					ID:       id,
+					IDHex:    idHex,
+					IsGrease: isGrease,
+					Name:     "GREASE",
+					Data:     dataB64,
 				}
 			} else {
-
 				tmp = struct {
-					Name string `json:"name"`
-					Data string `json:"data"`
+					ID       int    `json:"id"`
+					IDHex    string `json:"id_hex"`
+					IsGrease bool   `json:"is_grease,omitempty"`
+					Name     string `json:"name"`
+					Data     string `json:"data"`
 				}{
-					Name: types.GetExtensionNameByID(uint16(hexToInt(t))),
-					Data: d,
+					ID:       id,
+					IDHex:    idHex,
+					IsGrease: isGrease,
+					Name:     types.GetExtensionNameByID(uint16(id)),
+					Data:     dataB64,
 				}
 			}
 		}

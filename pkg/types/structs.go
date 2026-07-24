@@ -8,7 +8,7 @@ import (
 )
 
 type TLSDetails struct {
-	Ciphers          []string      `json:"ciphers"`
+	Ciphers          []NamedID     `json:"ciphers"`
 	Extensions       []interface{} `json:"extensions"`
 	RecordVersion    string        `json:"tls_version_record"`
 	NegotiatedVesion string        `json:"tls_version_negotiated"`
@@ -39,22 +39,110 @@ type Http2Details struct {
 }
 
 type Http3Details struct {
-	Used0RTT                           bool               `json:"used_0rtt"`
-	SupportsDatagrams                  bool               `json:"supports_datagrams"`
-	SupportsStreamResetPartialDelivery bool               `json:"supports_stream_reset_partial_delivery"`
-	Version                            uint32             `json:"version"`
-	GSO                                bool               `json:"gso"`
-	Settings                           []Http3SettingPair `json:"settings"`
-	AkamaiFingerprint                  string             `json:"akamai_fingerprint"`
-	AkamaiFingerprintHash              string             `json:"akamai_fingerprint_hash"`
-	Headers                            []string           `json:"headers,omitempty"`
+	Used0RTT                                         bool                 `json:"used_0rtt"`
+	SupportsDatagrams                                bool                 `json:"supports_datagrams"`
+	SupportsStreamResetPartialDelivery               bool                 `json:"supports_stream_reset_partial_delivery"`
+	Version                                          uint32               `json:"version"`
+	GSO                                              bool                 `json:"gso"`
+	Settings                                         []Http3SettingPair   `json:"settings"`
+	AkamaiFingerprint                                string               `json:"akamai_fingerprint"`
+	AkamaiFingerprintHash                            string               `json:"akamai_fingerprint_hash"`
+	Headers                                          []string             `json:"headers,omitempty"`
+	QUICTransportParameters                          []QUICTransportParam `json:"quic_transport_parameters,omitempty"`
+	QUICTransportParametersFingerprint               string               `json:"quic_transport_parameters_fingerprint,omitempty"`
+	QUICTransportParametersFingerprintHash           string               `json:"quic_transport_parameters_fingerprint_hash,omitempty"`
+	QUICTransportParametersFingerprintNormalized     string               `json:"quic_transport_parameters_fingerprint_normalized,omitempty"`
+	QUICTransportParametersFingerprintNormalizedHash string               `json:"quic_transport_parameters_fingerprint_normalized_hash,omitempty"`
+}
+
+// HexIDInt is the set of integer types used for registry/wire ids across this
+// package (extension types, cipher suites, curves, QUIC transport param ids,
+// HTTP2/3 setting ids, ...).
+type HexIDInt interface {
+	~int | ~uint16 | ~uint32 | ~uint64
+}
+
+// HexID formats a registry id as a lowercase "0x"-prefixed hex string. Some
+// ids (e.g. QUIC transport parameter GREASE ids, RFC 9000 Section 18.1) are
+// drawn from nearly the full 62-bit QUIC varint space and read as huge,
+// unfamiliar decimal numbers - the hex form is generally more recognizable
+// and easier to compare against spec/capture references.
+func HexID[T HexIDInt](id T) string {
+	return fmt.Sprintf("0x%x", id)
 }
 
 // Http3SettingPair represents a single HTTP/3 setting for fingerprinting
 type Http3SettingPair struct {
 	ID    uint64 `json:"id"`
+	IDHex string `json:"id_hex"`
 	Name  string `json:"name"`
 	Value uint64 `json:"value"`
+}
+
+// Http2SettingPair represents a single HTTP/2 SETTINGS parameter, mirroring
+// Http3SettingPair. Exposed alongside ParsedFrame.Settings (which keeps its
+// existing pre-formatted string shape for backward compatibility).
+type Http2SettingPair struct {
+	ID    uint16 `json:"id"`
+	IDHex string `json:"id_hex"`
+	Name  string `json:"name"`
+	Value uint32 `json:"value"`
+}
+
+// QUICTransportParam represents a single QUIC transport parameter (RFC 9000
+// Section 18.2) parsed from the quic_transport_parameters TLS extension.
+type QUICTransportParam struct {
+	ID    uint64 `json:"id"`
+	IDHex string `json:"id_hex"`
+	Name  string `json:"name"`
+	Data  string `json:"data"` // base64-encoded raw value bytes, as sent on the wire
+
+	// Value holds the semantically decoded form of Data, when the
+	// parameter's shape is known: uint64 for scalar parameters (e.g.
+	// max_idle_timeout), *QUICVersionInformation for version_information.
+	// It's nil for GREASE entries and opaque/connection-id parameters that
+	// have no meaningful decoded form beyond their raw bytes.
+	Value    interface{} `json:"value,omitempty"`
+	IsGrease bool        `json:"is_grease,omitempty"`
+}
+
+// QUICVersion represents a single QUIC version number found in the
+// version_information transport parameter (id 0x11).
+type QUICVersion struct {
+	Version    uint32 `json:"version,omitempty"`
+	VersionHex string `json:"version_hex"`
+	IsGrease   bool   `json:"is_grease,omitempty"`
+}
+
+// QUICVersionInformation is the decoded form of the version_information
+// transport parameter (the QUIC version negotiation compatible-versions
+// extension): the version the client chose to use, plus every version it
+// claims to support.
+type QUICVersionInformation struct {
+	Chosen    QUICVersion   `json:"chosen"`
+	Available []QUICVersion `json:"available"`
+}
+
+// NamedID pairs a registry id with its resolved name, for any wire value
+// drawn from a numeric registry (cipher suites, curves, signature algorithms,
+// TLS versions, cert compression algorithms, PSK key exchange modes, ...).
+// Used in place of a bare display string so callers get the id without
+// having to parse it back out of the name.
+type NamedID struct {
+	ID       uint16 `json:"id"`
+	IDHex    string `json:"id_hex"`
+	Name     string `json:"name"`
+	IsGrease bool   `json:"is_grease,omitempty"`
+}
+
+// KeyShareEntry represents a single entry of the key_share extension: the
+// named group plus its raw key exchange data.
+type KeyShareEntry struct {
+	ID       uint16 `json:"id"`
+	IDHex    string `json:"id_hex"`
+	Name     string `json:"name"`
+	IsGrease bool   `json:"is_grease,omitempty"`
+	Data     string `json:"data"` // base64-encoded raw key exchange data
 }
 
 type Http3Settings struct {
@@ -107,7 +195,6 @@ type TCPIPDetails struct {
 }
 
 type Response struct {
-	Donate      string        `json:"donate"`
 	IP          string        `json:"ip"`
 	HTTPVersion string        `json:"http_version"`
 	Path        string        `json:"-"`
@@ -163,16 +250,17 @@ type GoAway struct {
 }
 
 type ParsedFrame struct {
-	Type      string    `json:"frame_type,omitempty"`
-	Stream    uint32    `json:"stream_id,omitempty"`
-	Length    uint32    `json:"length,omitempty"`
-	Payload   []byte    `json:"payload,omitempty"`
-	Headers   []string  `json:"headers,omitempty"`
-	Settings  []string  `json:"settings,omitempty"`
-	Increment uint32    `json:"increment,omitempty"`
-	Flags     []string  `json:"flags,omitempty"`
-	Priority  *Priority `json:"priority,omitempty"`
-	GoAway    *GoAway   `json:"goaway,omitempty"`
+	Type           string             `json:"frame_type,omitempty"`
+	Stream         uint32             `json:"stream_id,omitempty"`
+	Length         uint32             `json:"length,omitempty"`
+	Payload        []byte             `json:"payload,omitempty"`
+	Headers        []string           `json:"headers,omitempty"`
+	Settings       []string           `json:"settings,omitempty"`
+	SettingsParsed []Http2SettingPair `json:"settings_parsed,omitempty"`
+	Increment      uint32             `json:"increment,omitempty"`
+	Flags          []string           `json:"flags,omitempty"`
+	Priority       *Priority          `json:"priority,omitempty"`
+	GoAway         *GoAway            `json:"goaway,omitempty"`
 }
 
 type Config struct {

@@ -473,71 +473,116 @@ var extensions = map[uint16]string{
 
 func GetExtensionNameByID(id uint16) string {
 	if name, ok := extensions[id]; ok {
-		return fmt.Sprintf("%v (%v)", name, id)
+		return name
 	}
-	return fmt.Sprintf("Unknown extension %d", id)
+	return fmt.Sprintf("unknown_%d", id)
+}
+
+// QUIC transport parameter IDs, per https://www.iana.org/assignments/quic/quic.xhtml
+// Entries above 0x3000 are not IANA-registered; they're proprietary ids observed
+// in real Chrome/QUICHE captures (e.g. an "initial RTT" hint and an opaque id
+// added in later Chrome versions) that curl-impersonate replays verbatim.
+var quicTransportParams = map[uint64]string{
+	0x00:   "original_destination_connection_id",
+	0x01:   "max_idle_timeout",
+	0x02:   "stateless_reset_token",
+	0x03:   "max_udp_payload_size",
+	0x04:   "initial_max_data",
+	0x05:   "initial_max_stream_data_bidi_local",
+	0x06:   "initial_max_stream_data_bidi_remote",
+	0x07:   "initial_max_stream_data_uni",
+	0x08:   "initial_max_streams_bidi",
+	0x09:   "initial_max_streams_uni",
+	0x0a:   "ack_delay_exponent",
+	0x0b:   "max_ack_delay",
+	0x0c:   "disable_active_migration",
+	0x0d:   "preferred_address",
+	0x0e:   "active_connection_id_limit",
+	0x0f:   "initial_source_connection_id",
+	0x10:   "retry_source_connection_id",
+	0x11:   "version_information",
+	0x20:   "max_datagram_frame_size",
+	0x2ab2: "grease_quic_bit",
+	0x3127: "google_initial_rtt",
+	0x3128: "google_unknown_param",
+}
+
+// IsQUICTransportParamGrease reports whether id falls in the QUIC transport
+// parameter GREASE space reserved by RFC 9000 Section 18.1 (27 + 31*N).
+func IsQUICTransportParamGrease(id uint64) bool {
+	return id >= 27 && (id-27)%31 == 0
+}
+
+func GetQUICTransportParamName(id uint64) string {
+	if IsQUICTransportParamGrease(id) {
+		return "GREASE"
+	}
+	if name, ok := quicTransportParams[id]; ok {
+		return name
+	}
+	return fmt.Sprintf("unknown_%d", id)
 }
 
 // Curves
 // https://pkg.go.dev/crypto/tls#CurveID
 // https://www.iana.org/assignments/tls-parameters/tls-parameters.xml#tls-parameters-8
 var curves = map[uint16]string{
-	1:     "sect163k1 (1)",
-	2:     "sect163k1 (2)",
-	3:     "sect163r2 (3)",
-	4:     "sect193r1 (4)",
-	5:     "sect193r2 (5)",
-	6:     "sect233k1 (6)",
-	7:     "sect233r1 (7)",
-	8:     "sect239k1 (8)",
-	9:     "sect283k1 (9)",
-	10:    "sect283r1 (10)",
-	11:    "sect409k1 (11)",
-	12:    "sect409r1 (12)",
-	13:    "sect571k1 (13)",
-	14:    "sect571r1 (14)",
-	15:    "secp160k1 (15)",
-	16:    "secp160r1 (16)",
-	17:    "secp160r2 (17)",
-	18:    "secp192k1 (18)",
-	19:    "secp192r1 (19)",
-	20:    "secp224k1 (20)",
-	21:    "P-224 (21)",
-	23:    "P-256 (23)",
-	24:    "P-384 (24)",
-	25:    "P-521 (25)",
-	29:    "X25519 (29)",
-	30:    "X448 (30)",
-	31:    "P256r1tls13 (31)",
-	32:    "P384r1tls13 (32)",
-	33:    "P521r1tls13 (33)",
-	34:    "GC256A (34)",
-	35:    "GC256B (35)",
-	36:    "GC256C (36)",
-	37:    "GC256D (37)",
-	38:    "GC512A (38)",
-	39:    "GC512B (39)",
-	40:    "GC512C (40)",
-	41:    "SM2 (41)",
-	256:   "ffdhe2048 (256)",
-	257:   "ffdhe3072 (257)",
-	258:   "ffdhe4096 (258)",
-	259:   "ffdhe6144 (259)",
-	260:   "ffdhe8192 (260)",
-	16696: "CECPQ2 (16696)",
+	1:     "sect163k1",
+	2:     "sect163k1",
+	3:     "sect163r2",
+	4:     "sect193r1",
+	5:     "sect193r2",
+	6:     "sect233k1",
+	7:     "sect233r1",
+	8:     "sect239k1",
+	9:     "sect283k1",
+	10:    "sect283r1",
+	11:    "sect409k1",
+	12:    "sect409r1",
+	13:    "sect571k1",
+	14:    "sect571r1",
+	15:    "secp160k1",
+	16:    "secp160r1",
+	17:    "secp160r2",
+	18:    "secp192k1",
+	19:    "secp192r1",
+	20:    "secp224k1",
+	21:    "P-224",
+	23:    "P-256",
+	24:    "P-384",
+	25:    "P-521",
+	29:    "X25519",
+	30:    "X448",
+	31:    "P256r1tls13",
+	32:    "P384r1tls13",
+	33:    "P521r1tls13",
+	34:    "GC256A",
+	35:    "GC256B",
+	36:    "GC256C",
+	37:    "GC256D",
+	38:    "GC512A",
+	39:    "GC512B",
+	40:    "GC512C",
+	41:    "SM2",
+	256:   "ffdhe2048",
+	257:   "ffdhe3072",
+	258:   "ffdhe4096",
+	259:   "ffdhe6144",
+	260:   "ffdhe8192",
+	16696: "CECPQ2",
 
 	// https://pq.cloudflareresearch.com/
-	0xfe30: "X25519Kyber512 (65072)",
-	0xfe31: "X25519Kyber768 (65073)",
-	0x6399: "X25519Kyber768 (25497)",
-	0x11ec: "X25519MLKEM768 (4588)",
+	0xfe30: "X25519Kyber512",
+	0xfe31: "X25519Kyber768",
+	0x6399: "X25519Kyber768",
+	0x11ec: "X25519MLKEM768",
 }
 
 func GetCurveNameByID(id uint16) string {
 	if name, ok := curves[id]; ok {
 		return name
 	}
-	return fmt.Sprintf("Unknown curve %d", id)
+	return fmt.Sprintf("unknown_%d", id)
 }
 
 var signatures = map[uint16]string{

@@ -118,6 +118,17 @@ func parseHTTP2(f *http2.Framer, c chan types.ParsedFrame) {
 				}
 
 				p.Settings = append(p.Settings, setting)
+
+				name := s.ID.String()
+				if s.ID == 9 { // keep in sync with the NO_RFC7540_PRIORITIES special-case above
+					name = "NO_RFC7540_PRIORITIES"
+				}
+				p.SettingsParsed = append(p.SettingsParsed, types.Http2SettingPair{
+					ID:    uint16(s.ID),
+					IDHex: types.HexID(uint16(s.ID)),
+					Name:  name,
+					Value: s.Val,
+				})
 				return nil
 			})
 		case *http2.HeadersFrame:
@@ -129,8 +140,8 @@ func parseHTTP2(f *http2.Framer, c chan types.ParsedFrame) {
 			}
 
 			for _, h := range h2Headers {
-  				headerStr := fmt.Sprintf("%s: %s", h.Name, h.Value)
-   	 			p.Headers = append(p.Headers, headerStr)
+				headerStr := fmt.Sprintf("%s: %s", h.Name, h.Value)
+				p.Headers = append(p.Headers, headerStr)
 			}
 			if frame.HasPriority() {
 				prio := types.Priority{}
@@ -268,7 +279,7 @@ func (srv *Server) respondToHTTP1(conn net.Conn, resp types.Response) {
 		res1 += "Access-Control-Allow-Headers: *\r\n"
 	}
 	res1 += "Server: TrackMe\r\n"
-	res1 += "Alt-Svc: h3=\":443\"; ma=86400\r\n"
+	res1 += "Alt-Svc: h3=\":" + srv.GetConfig().TLSPort + "\"; ma=86400\r\n"
 	res1 += "\r\n"
 	res1 += string(res)
 	res1 += "\r\n\r\n"
@@ -386,7 +397,7 @@ func (srv *Server) handleHTTP2(conn net.Conn, tlsFingerprint *types.TLSDetails) 
 	encoder.WriteField(hpack.HeaderField{Name: "server", Value: "TrackMe.peet.ws"})
 	encoder.WriteField(hpack.HeaderField{Name: "content-length", Value: strconv.Itoa(len(res))})
 	encoder.WriteField(hpack.HeaderField{Name: "content-type", Value: ctype})
-	encoder.WriteField(hpack.HeaderField{Name: "alt-svc", Value: "h3=\":443\"; ma=86400"})
+	encoder.WriteField(hpack.HeaderField{Name: "alt-svc", Value: "h3=\":" + srv.GetConfig().TLSPort + "\"; ma=86400"})
 	if isAdmin {
 		encoder.WriteField(hpack.HeaderField{Name: "access-control-allow-origin", Value: "*"})
 		encoder.WriteField(hpack.HeaderField{Name: "access-control-allow-methods", Value: "*"})
@@ -440,6 +451,9 @@ func (srv *Server) HandleHTTP3() http.Handler {
 
 		// Extract TLS fingerprint from QUIC ClientHello
 		var tlsDetails *types.TLSDetails
+		var quicTransportParams []types.QUICTransportParam
+		var qtpFingerprint, qtpFingerprintHash string
+		var qtpFingerprintNormalized, qtpFingerprintNormalizedHash string
 		if len(h3state.ClientHello) > 0 {
 			clientHelloHex := hex.EncodeToString(h3state.ClientHello)
 			parsedClientHello := tls.ParseClientHello(clientHelloHex)
@@ -462,6 +476,12 @@ func (srv *Server) HandleHTTP3() http.Handler {
 				RawBytes:         clientHelloHex,
 				RawB64:           rawB64,
 			}
+
+			quicTransportParams = parsedClientHello.QUICTransportParameters
+			qtpFingerprint = tls.GetQUICTransportParamsFingerprint(quicTransportParams)
+			qtpFingerprintHash = tls.GetQUICTransportParamsFingerprintHash(qtpFingerprint)
+			qtpFingerprintNormalized = tls.GetQUICTransportParamsFingerprintNormalized(quicTransportParams)
+			qtpFingerprintNormalizedHash = tls.GetQUICTransportParamsFingerprintHash(qtpFingerprintNormalized)
 		}
 
 		// Extract settings for fingerprinting
@@ -470,6 +490,7 @@ func (srv *Server) HandleHTTP3() http.Handler {
 			for _, pair := range h3c.Settings().RawSettings {
 				settings = append(settings, types.Http3SettingPair{
 					ID:    pair.ID,
+					IDHex: types.HexID(pair.ID),
 					Name:  trackmehttp.GetHTTP3SettingName(pair.ID),
 					Value: pair.Value,
 				})
@@ -503,15 +524,20 @@ func (srv *Server) HandleHTTP3() http.Handler {
 			UserAgent:   r.Header.Get("User-Agent"),
 			TLS:         tlsDetails,
 			Http3: &types.Http3Details{
-				Used0RTT:                           h3state.Used0RTT,
-				SupportsDatagrams:                  h3state.SupportsDatagrams,
-				SupportsStreamResetPartialDelivery: h3state.SupportsStreamResetPartialDelivery,
-				Version:                            uint32(h3state.Version),
-				GSO:                                h3state.GSO,
-				Settings:                           settings,
-				AkamaiFingerprint:                  fingerprint,
-				AkamaiFingerprintHash:              fingerprintHash,
-				Headers:                            headers,
+				Used0RTT:                               h3state.Used0RTT,
+				SupportsDatagrams:                      h3state.SupportsDatagrams,
+				SupportsStreamResetPartialDelivery:     h3state.SupportsStreamResetPartialDelivery,
+				Version:                                uint32(h3state.Version),
+				GSO:                                    h3state.GSO,
+				Settings:                               settings,
+				AkamaiFingerprint:                      fingerprint,
+				AkamaiFingerprintHash:                  fingerprintHash,
+				Headers:                                headers,
+				QUICTransportParameters:                quicTransportParams,
+				QUICTransportParametersFingerprint:     qtpFingerprint,
+				QUICTransportParametersFingerprintHash: qtpFingerprintHash,
+				QUICTransportParametersFingerprintNormalized:     qtpFingerprintNormalized,
+				QUICTransportParametersFingerprintNormalizedHash: qtpFingerprintNormalizedHash,
 			},
 		}
 
@@ -524,7 +550,7 @@ func (srv *Server) HandleHTTP3() http.Handler {
 
 		w.Header().Set("Content-Type", ctype)
 		w.Header().Set("Server", "TrackMe")
-		w.Header().Set("Alt-Svc", `h3=":443"; ma=86400`)
+		w.Header().Set("Alt-Svc", `h3=":`+srv.GetConfig().TLSPort+`"; ma=86400`)
 		if _, err := w.Write(res); err != nil {
 			log.Println("Error writing HTTP/3 response:", err)
 		}

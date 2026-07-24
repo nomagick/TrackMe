@@ -11,9 +11,9 @@ import (
 )
 
 type JA3Calculating struct {
-	AllCiphers      []uint16 `json:"-"`
-	JA3Ciphers      []string `json:"-"`
-	ReadableCiphers []string `json:"ciphers"`
+	AllCiphers      []uint16        `json:"-"`
+	JA3Ciphers      []string        `json:"-"`
+	ReadableCiphers []types.NamedID `json:"ciphers"`
 
 	AllCurves []uint16 `json:"-"`
 	JA3Curves []string `json:"-"`
@@ -39,7 +39,7 @@ type JA3Calculating struct {
 
 func (j *JA3Calculating) Parse() {
 	// Ciphers
-	j.ReadableCiphers = []string{}
+	j.ReadableCiphers = []types.NamedID{}
 
 	j.JA3Ciphers = []string{}
 	j.JA3Curves = []string{}
@@ -48,14 +48,17 @@ func (j *JA3Calculating) Parse() {
 
 	for _, cipher := range j.AllCiphers {
 		name := types.GetCipherSuiteName(cipher)
-		if types.IsGrease(name) {
-			name = "TLS_GREASE (" + name + ")"
+		isGrease := types.IsGrease(name)
+		if isGrease {
 			j.PeetPrintCiphers = append(j.PeetPrintCiphers, "GREASE")
 		} else {
 			j.JA3Ciphers = append(j.JA3Ciphers, fmt.Sprintf("%v", cipher))
 			j.PeetPrintCiphers = append(j.PeetPrintCiphers, fmt.Sprintf("%v", cipher))
 		}
-		j.ReadableCiphers = append(j.ReadableCiphers, name)
+		if isGrease {
+			name = "GREASE"
+		}
+		j.ReadableCiphers = append(j.ReadableCiphers, types.NamedID{ID: cipher, IDHex: types.HexID(cipher), Name: name, IsGrease: isGrease})
 	}
 	// Extensions
 	for _, extension := range j.AllExtensions {

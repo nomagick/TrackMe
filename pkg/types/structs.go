@@ -36,6 +36,7 @@ type Http2Details struct {
 	AkamaiFingerprint     string        `json:"akamai_fingerprint"`
 	AkamaiFingerprintHash string        `json:"akamai_fingerprint_hash"`
 	SendFrames            []ParsedFrame `json:"sent_frames"`
+	Headers               []string      `json:"headers,omitempty"`
 }
 
 type Http3Details struct {
@@ -73,10 +74,11 @@ func HexID[T HexIDInt](id T) string {
 
 // Http3SettingPair represents a single HTTP/3 setting for fingerprinting
 type Http3SettingPair struct {
-	ID    uint64 `json:"id"`
-	IDHex string `json:"id_hex"`
-	Name  string `json:"name"`
-	Value uint64 `json:"value"`
+	ID       uint64 `json:"id"`
+	IDHex    string `json:"id_hex"`
+	Name     string `json:"name"`
+	Value    uint64 `json:"value"`
+	IsGrease bool   `json:"is_grease,omitempty"`
 }
 
 // Http2SettingPair represents a single HTTP/2 SETTINGS parameter, mirroring
@@ -133,6 +135,18 @@ type NamedID struct {
 	IDHex    string `json:"id_hex"`
 	Name     string `json:"name"`
 	IsGrease bool   `json:"is_grease,omitempty"`
+}
+
+// TrustAnchorID represents a single entry of the trust_anchors extension
+// (draft-ietf-tls-trust-anchor-ids). A trust anchor ID is an OID under the
+// 1.3.6.1.4.1 (IANA Private Enterprise Number) arc, carried on the wire as
+// the contents octets of that OID's relative-OID DER encoding.
+type TrustAnchorID struct {
+	ID   string `json:"id,omitempty"` // dotted decimal relative OID, e.g. "32473.1"
+	Data string `json:"data"`         // base64-encoded raw binary representation
+	// Malformed is set when Data is not a valid relative OID encoding, in
+	// which case ID is empty.
+	Malformed bool `json:"malformed,omitempty"`
 }
 
 // KeyShareEntry represents a single entry of the key_share extension: the

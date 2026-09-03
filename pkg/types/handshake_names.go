@@ -460,6 +460,7 @@ var extensions = map[uint16]string{
 	57:    "quic_transport_parameters",
 	58:    "ticket_request",
 	59:    "dnssec_chain",
+	51764: "trust_anchors", // 0xca34, draft-ietf-tls-trust-anchor-ids
 	1234:  "extensionCustom (boringssl)",
 	13172: "extensionNextProtoNeg (boringssl)",
 	17513: "extensionApplicationSettings (boringssl)",

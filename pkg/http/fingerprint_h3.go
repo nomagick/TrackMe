@@ -8,6 +8,14 @@ import (
 	"github.com/pagpeter/trackme/pkg/types"
 )
 
+// IsHTTP3SettingGrease reports whether id falls in the HTTP/3 SETTINGS GREASE
+// space reserved by RFC 9114 Section 7.2.4.1 (0x1f * N + 0x21). Guards
+// against underflow for id < 0x21, which would otherwise wrap around on
+// uint64 subtraction and false-positive at id == 17.
+func IsHTTP3SettingGrease(id uint64) bool {
+	return id >= 0x21 && (id-0x21)%0x1f == 0
+}
+
 // GetHTTP3SettingName returns the name for a known HTTP/3 setting ID
 func GetHTTP3SettingName(id uint64) string {
 	switch id {
@@ -22,8 +30,7 @@ func GetHTTP3SettingName(id uint64) string {
 	case 0x33:
 		return "SETTINGS_H3_DATAGRAM"
 	default:
-		// Check if it's a GREASE value (0x1f * N + 0x21)
-		if (id-0x21)%0x1f == 0 {
+		if IsHTTP3SettingGrease(id) {
 			return "GREASE"
 		}
 		return fmt.Sprintf("UNKNOWN_%d", id)

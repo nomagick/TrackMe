@@ -372,6 +372,7 @@ func (srv *Server) handleHTTP2(conn net.Conn, tlsFingerprint *types.TLSDetails) 
 			SendFrames:            frames,
 			AkamaiFingerprint:     trackmehttp.GetAkamaiFingerprint(frames),
 			AkamaiFingerprintHash: utils.GetMD5Hash(trackmehttp.GetAkamaiFingerprint(frames)),
+			Headers:               headerFrame.Headers,
 		},
 		TLS: tlsFingerprint,
 	}
@@ -489,10 +490,11 @@ func (srv *Server) HandleHTTP3() http.Handler {
 		if h3c.Settings() != nil {
 			for _, pair := range h3c.Settings().RawSettings {
 				settings = append(settings, types.Http3SettingPair{
-					ID:    pair.ID,
-					IDHex: types.HexID(pair.ID),
-					Name:  trackmehttp.GetHTTP3SettingName(pair.ID),
-					Value: pair.Value,
+					ID:       pair.ID,
+					IDHex:    types.HexID(pair.ID),
+					Name:     trackmehttp.GetHTTP3SettingName(pair.ID),
+					Value:    pair.Value,
+					IsGrease: trackmehttp.IsHTTP3SettingGrease(pair.ID),
 				})
 			}
 		}

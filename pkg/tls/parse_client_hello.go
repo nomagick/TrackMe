@@ -758,6 +758,18 @@ func parseRawExtensions(exts []Extension, chp ClientHello) ([]interface{}, Clien
 			c.Parameters = ParseQUICTransportParameters(d)
 			chp.QUICTransportParameters = c.Parameters
 			tmp = c
+		case "ca34": // trust_anchors
+			// https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
+			c := struct {
+				ID           int                   `json:"id"`
+				IDHex        string                `json:"id_hex"`
+				IsGrease     bool                  `json:"is_grease,omitempty"`
+				Name         string                `json:"name"`
+				Data         string                `json:"data"`
+				TrustAnchors []types.TrustAnchorID `json:"trust_anchors"`
+			}{ID: id, IDHex: idHex, IsGrease: isGrease, Name: "trust_anchors", Data: dataB64}
+			c.TrustAnchors = ParseTrustAnchors(d)
+			tmp = c
 		default:
 			if isGrease {
 				tmp = struct {

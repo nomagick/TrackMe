@@ -431,6 +431,70 @@ func (srv *Server) handleHTTP2(conn net.Conn, tlsFingerprint *types.TLSDetails) 
 	}
 }
 
+// orderedHTTP3Headers returns the request's header fields as "name: value", in the order the client sent them.
+// The order comes from the field names quic-go keeps under http3.RawHeaderFieldsContextKey; the values come
+// from the parsed request, which has lost that order. quic-go joins repeated cookie fields with "; ", so those
+// are split back apart.
+func orderedHTTP3Headers(r *http.Request) []string {
+	names, ok := r.Context().Value(http3.RawHeaderFieldsContextKey).([]string)
+	if !ok {
+		// No recorded order: pseudo-headers in the usual order, then regular headers in no particular order.
+		headers := []string{
+			":method: " + r.Method,
+			":authority: " + r.Host,
+			":scheme: https",
+			":path: " + r.URL.RequestURI(),
+		}
+		for name, values := range r.Header {
+			for _, value := range values {
+				headers = append(headers, fmt.Sprintf("%s: %s", strings.ToLower(name), value))
+			}
+		}
+		return headers
+	}
+
+	values := make(map[string][]string, len(r.Header))
+	for name, vs := range r.Header {
+		values[strings.ToLower(name)] = append([]string(nil), vs...)
+	}
+	cookieFields := 0
+	for _, name := range names {
+		if name == "cookie" {
+			cookieFields++
+		}
+	}
+	if cookieFields > 1 && len(values["cookie"]) == 1 {
+		if parts := strings.Split(values["cookie"][0], "; "); len(parts) == cookieFields {
+			values["cookie"] = parts
+		}
+	}
+
+	headers := make([]string, 0, len(names))
+	for _, name := range names {
+		var value string
+		switch name {
+		case ":method":
+			value = r.Method
+		case ":authority":
+			value = r.Host
+		case ":scheme":
+			value = "https"
+		case ":path":
+			value = r.URL.RequestURI()
+		default:
+			// A field with no value left was folded into an earlier one (duplicate content-length, cookies
+			// that could not be split apart): it is listed once.
+			if len(values[name]) == 0 {
+				continue
+			}
+			value = values[name][0]
+			values[name] = values[name][1:]
+		}
+		headers = append(headers, name+": "+value)
+	}
+	return headers
+}
+
 // HandleHTTP3 handles HTTP/3 requests
 func (srv *Server) HandleHTTP3() http.Handler {
 	mux := http.NewServeMux()
@@ -499,19 +563,7 @@ func (srv *Server) HandleHTTP3() http.Handler {
 			}
 		}
 
-		// Extract headers in order (pseudo-headers first, then regular headers)
-		var headers []string
-		// Add pseudo-headers in the order they would appear
-		headers = append(headers, fmt.Sprintf(":method: %s", r.Method))
-		headers = append(headers, fmt.Sprintf(":authority: %s", r.Host))
-		headers = append(headers, ":scheme: https")
-		headers = append(headers, fmt.Sprintf(":path: %s", r.URL.RequestURI()))
-		// Add regular headers
-		for name, values := range r.Header {
-			for _, value := range values {
-				headers = append(headers, fmt.Sprintf("%s: %s", strings.ToLower(name), value))
-			}
-		}
+		headers := orderedHTTP3Headers(r)
 
 		// Generate fingerprint
 		headerOrder := trackmehttp.GetHTTP3HeaderOrder(headers)

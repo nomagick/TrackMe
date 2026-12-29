@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -249,10 +250,13 @@ func (srv *Server) respondToHTTP1(conn net.Conn, resp types.Response) {
 	var isAdmin bool
 	var res []byte
 	var ctype = "text/plain"
+	var redir *RedirectError
 	if resp.Method != "OPTIONS" {
 		var err error
 		res, ctype, err = Router(resp.Path, resp, srv)
-		if err != nil {
+		if errors.As(err, &redir) {
+			res = nil
+		} else if err != nil {
 			log.Println("Router error:", err)
 			res = []byte(fmt.Sprintf(`{"error": "%s"}`, err.Error()))
 			ctype = "application/json"
@@ -271,6 +275,10 @@ func (srv *Server) respondToHTTP1(conn net.Conn, resp types.Response) {
 	}
 
 	res1 := "HTTP/1.1 200 OK\r\n"
+	if redir != nil {
+		res1 = fmt.Sprintf("HTTP/1.1 %d %s\r\n", redir.Status, http.StatusText(redir.Status))
+		res1 += "Location: " + redir.Location + "\r\n"
+	}
 	res1 += "Content-Length: " + fmt.Sprintf("%v\r\n", len(res))
 	res1 += "Content-Type: " + ctype + "; charset=utf-8\r\n"
 	if isAdmin {
@@ -379,10 +387,13 @@ func (srv *Server) handleHTTP2(conn net.Conn, tlsFingerprint *types.TLSDetails) 
 
 	var res []byte
 	var ctype = "text/plain"
+	var redir *RedirectError
 	if method != "OPTIONS" {
 		var err error
 		res, ctype, err = Router(path, resp, srv)
-		if err != nil {
+		if errors.As(err, &redir) {
+			res = nil
+		} else if err != nil {
 			log.Println("Router error:", err)
 			res = []byte(fmt.Sprintf(`{"error": "%s"}`, err.Error()))
 			ctype = "application/json"
@@ -394,7 +405,14 @@ func (srv *Server) handleHTTP2(conn net.Conn, tlsFingerprint *types.TLSDetails) 
 	// Prepare HEADERS
 	hbuf := bytes.NewBuffer([]byte{})
 	encoder := hpack.NewEncoder(hbuf)
-	encoder.WriteField(hpack.HeaderField{Name: ":status", Value: "200"})
+	status := http.StatusOK
+	if redir != nil {
+		status = redir.Status
+	}
+	encoder.WriteField(hpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)})
+	if redir != nil {
+		encoder.WriteField(hpack.HeaderField{Name: "location", Value: redir.Location})
+	}
 	encoder.WriteField(hpack.HeaderField{Name: "server", Value: "TrackMe.peet.ws"})
 	encoder.WriteField(hpack.HeaderField{Name: "content-length", Value: strconv.Itoa(len(res))})
 	encoder.WriteField(hpack.HeaderField{Name: "content-type", Value: ctype})
@@ -595,7 +613,15 @@ func (srv *Server) HandleHTTP3() http.Handler {
 			},
 		}
 
-		res, ctype, err := Router(r.URL.Path, resp, srv)
+		res, ctype, err := Router(r.URL.RequestURI(), resp, srv)
+		var redir *RedirectError
+		if errors.As(err, &redir) {
+			w.Header().Set("Location", redir.Location)
+			w.Header().Set("Server", "TrackMe")
+			w.Header().Set("Alt-Svc", `h3=":`+srv.GetConfig().TLSPort+`"; ma=86400`)
+			w.WriteHeader(redir.Status)
+			return
+		}
 		if err != nil {
 			log.Println("Router error:", err)
 			res = []byte(fmt.Sprintf(`{"error": "%s"}`, err.Error()))

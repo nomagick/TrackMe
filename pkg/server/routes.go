@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/pagpeter/trackme/pkg/types"
@@ -17,6 +19,37 @@ type RouteHandler func(types.Response, url.Values) ([]byte, string, error)
 var (
 	ErrTLSNotAvailable = errors.New("TLS details not available")
 )
+
+// RedirectError is returned by a route that answers with a redirect instead of a body.
+// Each transport (h1, h2, h3) checks for it and writes the status and Location header.
+type RedirectError struct {
+	Status   int
+	Location string
+}
+
+func (e *RedirectError) Error() string {
+	return fmt.Sprintf("redirect %d to %s", e.Status, e.Location)
+}
+
+// redirect answers with a same-origin redirect, so a client's follow-up request (and its headers)
+// can be fingerprinted on the same protocol. ?to= sets the target path (default "/"), ?status= the
+// 3xx code (default 302).
+func redirect(_ types.Response, v url.Values) ([]byte, string, error) {
+	to := v.Get("to")
+	// Paths on this origin only, so this never becomes an open redirect.
+	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.HasPrefix(to, "/\\") {
+		to = "/"
+	}
+	status := http.StatusFound
+	if s, err := strconv.Atoi(v.Get("status")); err == nil {
+		switch s {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+			http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			status = s
+		}
+	}
+	return nil, "", &RedirectError{Status: status, Location: to}
+}
 
 func staticFile(file string) RouteHandler {
 	return func(types.Response, url.Values) ([]byte, string, error) {
@@ -94,5 +127,6 @@ func getAllPaths() map[string]RouteHandler {
 		"/api/tls":   apiTLS,
 		"/api/clean": apiClean,
 		"/api/raw":   apiRaw,
+		"/redirect":  redirect,
 	}
 }
